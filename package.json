@@ -1,0 +1,27 @@
+{
+  "name": "botfacebooknodejs",
+  "version": "1.0.0",
+  "description": "msg bot nodejs ai",
+  "main": "server.js",
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1",
+    "start": "nodemon src/server.js"
+  },
+  "keywords": [
+    "msg",
+    "bot",
+    "nodejs",
+    "ai"
+  ],
+  "author": "Cesar Garcia",
+  "license": "ISC",
+  "dependencies": {
+    "body-parser": "^2.2.0",
+    "dotenv": "^17.2.3",
+    "ejs": "^3.1.10",
+    "express": "^5.1.0"
+  },
+  "devDependencies": {
+    "nodemon": "^3.1.10"
+  }
+}
