@@ -1,19 +1,21 @@
+require("dotenv").config();
 const postWebhook = (req, res) => {
-  const body = req.body;
+    let body = req.body;
 
-  // Checks this is an event from a page subscription
-  if (body.object === "page") {
-    body.entry.forEach(function (entry) {
-      const webhook_event = entry.messaging[0];
-      console.log(webhook_event);
-    });
+    if (body.object === "page") {
+        body.entry.forEach(function(entry) {
 
-    // Returns a '200 OK' response to all requests
-    res.status(200).send("EVENT_RECEIVED");
-  } else {
-    // Returns a '404 Not Found' if event is not from a page subscription
-    res.sendStatus(404);
-  }
+
+            let sender_psid = entry.messaging[0].sender.id;
+            console.log("Sender PSID: " + sender_psid);
+
+
+        });
+
+        res.status(200).send("EVENT_RECEIVED");
+    } else {
+        res.sendStatus(404);
+    }
 };
 
 const getWebhook = (req, res) => {

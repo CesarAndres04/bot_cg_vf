@@ -1,5 +1,5 @@
 import express from "express";
-import homepageController from "../controllers/homepagecontroller.js"; // asegúrate que exista este archivo
+import homepageController from "../controllers/homepagecontroller.js"; 
 import chatBotController from "../controllers/chatbotcontroller.js";
 
 

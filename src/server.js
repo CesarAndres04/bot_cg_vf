@@ -8,10 +8,10 @@ dotenv.config();
 
 const app = express();
 
-// Configuración del motor de vistas
+// Configurar motor de vistas
 viewEngine(app);
 
-// Middleware
+// Middleware para analizar JSON y formularios
 app.use(bodyParser.json());
 app.use(bodyParser.urlencoded({ extended: true }));
 
