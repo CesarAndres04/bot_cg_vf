@@ -1,5 +1,5 @@
 import express from "express";
-import homepageController from "../controllers/homepageController.js"; // asegúrate que exista este archivo
+import homepageController from "./controllers/homepageController.js"; // asegúrate que exista este archivo
 import chatBotController from "../controllers/chatBotController.js";
 
 const router = express.Router();
