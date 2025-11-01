@@ -1,9 +1,5 @@
-let getHomepage =(req,res)=>{
-    return res.render("homepage.ejs")
+const getHomepage = (req, res) => {
+  return res.send("Hola Papeto 🚀 — el chatbot está activo en Heroku");
 };
 
-
-
-module.exports={
-    getHomepage: getHomepage
-};
+export default { getHomepage };
