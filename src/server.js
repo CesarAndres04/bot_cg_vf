@@ -4,8 +4,8 @@ import viewEngine from "./config/viewEngine.js";
 import initWebRoutes from "./routes/web.js";
 import bodyParser from "body-parser";
 
+import dotenv from "dotenv";
 dotenv.config();
-
 const app = express();
 
 // Configurar motor de vistas
