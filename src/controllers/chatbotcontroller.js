@@ -1,10 +1,29 @@
 const postWebhook = (req, res) => {
   const body = req.body;
 
+  // Log corto para depuración (no vuelques todo en producción)
+  try {
+    console.log('Webhook received body:', JSON.stringify(body).slice(0, 2000));
+  } catch (e) {
+    console.log('Webhook received (unserializable body)');
+  }
+
   if (body.object === "page") {
+    // Cada entry puede contener múltiples eventos de messaging
     body.entry.forEach((entry) => {
-      const sender_psid = entry.messaging[0].sender.id;
-      console.log("Sender PSID:", sender_psid);
+      if (entry.messaging && Array.isArray(entry.messaging)) {
+        entry.messaging.forEach((messagingEvent) => {
+          const sender_psid = messagingEvent && messagingEvent.sender && messagingEvent.sender.id;
+          if (sender_psid) {
+            console.log("Sender PSID:", sender_psid);
+            // Aquí podrías guardar el PSID en tu base de datos o llamar a otra función
+          } else {
+            console.log('No sender PSID found in messagingEvent:', JSON.stringify(messagingEvent).slice(0, 1000));
+          }
+        });
+      } else {
+        console.log('No messaging array in entry:', JSON.stringify(entry).slice(0, 500));
+      }
     });
 
     // Responde 200 OK a Meta
