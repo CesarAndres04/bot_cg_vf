@@ -1,5 +1,4 @@
 
-import request from 'request';
 
 
 const postWebhook = (req, res) => {
@@ -75,7 +74,7 @@ function callSendAPI(sender_psid, response) {
     } else {
       console.error('Unable to send message:' + err);
     }
-  });
+  }); 
 }
 
 const getWebhook = (req, res) => {
