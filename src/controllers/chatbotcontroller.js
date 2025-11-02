@@ -1,37 +1,27 @@
+
+import request from 'request';
+
+
 const postWebhook = (req, res) => {
   const body = req.body;
 
   // Verificar que es un evento de página
   if (body.object === "page") {
     body.entry.forEach(function (entry) {
-      // Procesar cada mensaje en el entry
-      if (entry.messaging) {
-        entry.messaging.forEach(event => {
-          const sender_psid = event.sender.id;
-          
-          // Si hay un mensaje de texto
-          if (event.message && event.message.text) {
-            console.log('\n📱 Nuevo Mensaje ───────────────────');
-            console.log(`👤 De: ${sender_psid}`);
-            console.log(`💬 Mensaje: "${event.message.text}"`);
-            console.log(`⌚ Hora: ${new Date(event.timestamp).toLocaleString()}`);
-            console.log('──────────────────────────────────────\n');
+      // Gets the body of the webhook event
+      let webhook_event = entry.messaging[0];
+      console.log(webhook_event);
 
-            // Aquí puedes añadir la lógica para responder al mensaje
-            // handleMessage(sender_psid, event.message);
-          }
-          
-          // Si hay un postback (respuesta a botones)
-          if (event.postback) {
-            console.log('\n🔄 Nuevo Postback ─────────────────');
-            console.log(`👤 De: ${sender_psid}`);
-            console.log(`🎯 Payload: ${event.postback.payload}`);
-            console.log('──────────────────────────────────────\n');
+      // Get the sender PSID
+      let sender_psid = webhook_event.sender.id;
+      console.log('Sender PSID: ' + sender_psid);
 
-            // Aquí puedes añadir la lógica para manejar postbacks
-            // handlePostback(sender_psid, event.postback);
-          }
-        });
+      // Check if the event is a message or postback and
+      // pass the event to the appropriate handler function
+      if (webhook_event.message) {
+        handleMessage(sender_psid, webhook_event.message);
+      } else if (webhook_event.postback) {
+        handlePostback(sender_psid, webhook_event.postback);
       }
     });
 
@@ -43,6 +33,50 @@ const postWebhook = (req, res) => {
     res.sendStatus(404);
   }
 };
+
+// Maneja mensajes recibidos
+function handleMessage(sender_psid, received_message) {
+  let response;
+
+  // Check if the message contains text
+  if (received_message.text) {
+    // Create the payload for a basic text message
+    response = {
+      text: `You sent the message: "${received_message.text}". Now send me an image!`
+    };
+  }
+
+  // Sends the response message
+  callSendAPI(sender_psid, response);
+}
+
+import request from 'request';
+
+// Dummy para evitar error si no existe
+function callSendAPI(sender_psid, response) {
+  // Construct the message body
+  let request_body = {
+    recipient: {
+      id: sender_psid
+    },
+    message: response
+  };
+
+  // Send the HTTP request to the Messenger Platform
+  request({
+    uri: 'https://graph.facebook.com/v6.0/me/messages',
+    qs: { access_token: process.env.FB_PAGE_TOKEN },
+    method: 'POST',
+    json: request_body
+  }, (err, res, body) => {
+    if (!err) {
+      console.log('message sent!');
+      console.log('Response body:', response);
+    } else {
+      console.error('Unable to send message:' + err);
+    }
+  });
+}
 
 const getWebhook = (req, res) => {
   // Your verify token. Should be a random string.
