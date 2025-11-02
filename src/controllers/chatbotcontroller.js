@@ -1,17 +1,45 @@
 const postWebhook = (req, res) => {
   const body = req.body;
 
-  // Checks this is an event from a page subscription
+  // Verificar que es un evento de página
   if (body.object === "page") {
     body.entry.forEach(function (entry) {
-      const webhook_event = entry.messaging[0];
-      console.log(webhook_event);
+      // Procesar cada mensaje en el entry
+      if (entry.messaging) {
+        entry.messaging.forEach(event => {
+          const sender_psid = event.sender.id;
+          
+          // Si hay un mensaje de texto
+          if (event.message && event.message.text) {
+            console.log('\n📱 Nuevo Mensaje ───────────────────');
+            console.log(`👤 De: ${sender_psid}`);
+            console.log(`💬 Mensaje: "${event.message.text}"`);
+            console.log(`⌚ Hora: ${new Date(event.timestamp).toLocaleString()}`);
+            console.log('──────────────────────────────────────\n');
+
+            // Aquí puedes añadir la lógica para responder al mensaje
+            // handleMessage(sender_psid, event.message);
+          }
+          
+          // Si hay un postback (respuesta a botones)
+          if (event.postback) {
+            console.log('\n🔄 Nuevo Postback ─────────────────');
+            console.log(`👤 De: ${sender_psid}`);
+            console.log(`🎯 Payload: ${event.postback.payload}`);
+            console.log('──────────────────────────────────────\n');
+
+            // Aquí puedes añadir la lógica para manejar postbacks
+            // handlePostback(sender_psid, event.postback);
+          }
+        });
+      }
     });
 
-    // Returns a '200 OK' response to all requests
+    // Responde 200 OK a Meta
     res.status(200).send("EVENT_RECEIVED");
   } else {
-    // Returns a '404 Not Found' if event is not from a page subscription
+    // Si no es un evento de página, responde 404
+    console.log('❌ Evento no reconocido:', body.object);
     res.sendStatus(404);
   }
 };
