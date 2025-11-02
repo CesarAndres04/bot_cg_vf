@@ -1,6 +1,3 @@
-
-
-
 const postWebhook = (req, res) => {
   const body = req.body;
 
@@ -61,6 +58,10 @@ function callSendAPI(sender_psid, response) {
     message: response
   };
 
+  console.log('➡️ Enviando request a Messenger API:');
+  console.log('Request body:', JSON.stringify(request_body, null, 2));
+  console.log('Usando token:', process.env.FB_PAGE_TOKEN ? '[OK]' : '[NO DEFINIDO]');
+
   // Send the HTTP request to the Messenger Platform
   request({
     uri: 'https://graph.facebook.com/v6.0/me/messages',
@@ -69,10 +70,15 @@ function callSendAPI(sender_psid, response) {
     json: request_body
   }, (err, res, body) => {
     if (!err) {
-      console.log('message sent!');
-      console.log('Response body:', response);
+      console.log('✅ message sent!');
+      console.log('⬅️ Facebook response status:', res && res.statusCode);
+      console.log('⬅️ Facebook response body:', JSON.stringify(body, null, 2));
     } else {
-      console.error('Unable to send message:' + err);
+      console.error('❌ Unable to send message:', err);
+      if (res) {
+        console.error('⬅️ Facebook response status:', res.statusCode);
+        console.error('⬅️ Facebook response body:', JSON.stringify(body, null, 2));
+      }
     }
   }); 
 }
