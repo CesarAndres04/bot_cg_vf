@@ -85,7 +85,7 @@ function callSendAPI(sender_psid, response) {
 
 const getWebhook = (req, res) => {
   // Your verify token. Should be a random string.
-  const VERIFY_TOKEN = process.env.VERIFY_TOKEN;
+  const VERIFY_TOKEN = process.env.FACEBOOK_PAGE_ACCESS_TOKEN;
 
   // Parse the query params
   const mode = req.query["hub.mode"];
