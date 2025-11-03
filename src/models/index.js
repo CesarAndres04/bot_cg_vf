@@ -2,7 +2,7 @@
 import { sequelize } from "../config/db.js";
 import { DataTypes } from "sequelize";
 
-import defineUser from "./User.js";
+import defineUser from "./Users.js";
 import defineProduct from "./Product.js";
 import defineOrder from "./Order.js";
 import defineOrderItem from "./OrderItem.js";

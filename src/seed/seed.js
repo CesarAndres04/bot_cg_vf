@@ -2,8 +2,8 @@
 import dotenv from "dotenv";
 dotenv.config();
 
-import { syncModels, Product, Faq } from "../models/index.js";
 import { sequelize } from "../config/db.js";
+import { syncModels, Product, Faq } from "../models/index.js";
 
 const products = [
   { name: "Cemento Portland Tipo I (Bolsa 42.5 kg)", description: "Cemento de alta resistencia ideal para estructuras, muros y pisos.", price: 28.5, sku: "CEM-001", stock: 120 },
@@ -11,7 +11,7 @@ const products = [
   { name: "Clavo de acero 2” (caja x 1 kg)", description: "Clavos galvanizados para carpintería y estructuras livianas.", price: 9.9, sku: "CLV-002", stock: 150 },
   { name: "Pintura Látex Blanca 1 galón", description: "Pintura de acabado mate para interiores, de fácil aplicación y secado rápido.", price: 45.0, sku: "PTA-001", stock: 60 },
   { name: "Brocha de 2” de cerda sintética", description: "Brocha económica y duradera, ideal para pintura en muros y superficies lisas.", price: 8.5, sku: "BRU-002", stock: 80 },
-  { name: "Taladro Percutor 1/2” 710W (Truper)", description: "Taladro eléctrico de doble función con mango auxiliar.", price: 189.0, sku: "TAL-001", stock: 25 },
+  { name: "Taladro Percutor 1/2” 710W (Truper)", description: "Taladro eléctrico de doble función (perforar y percutir) con mango auxiliar.", price: 189.0, sku: "TAL-001", stock: 25 },
   { name: "Cinta Métrica de 5 metros", description: "Cinta de acero retráctil con gancho imantado y carcasa ergonómica.", price: 17.0, sku: "CTR-005", stock: 100 },
   { name: "Llave Stillson 14” (ajustable)", description: "Llave ajustable para tuberías metálicas, de cuerpo robusto y dientes templados.", price: 46.0, sku: "LLV-014", stock: 40 },
   { name: "Guantes de Seguridad de Nitrilo (par)", description: "Guantes resistentes a cortes y productos químicos, ideales para trabajos industriales.", price: 11.5, sku: "GUA-001", stock: 300 },
@@ -31,13 +31,11 @@ async function run() {
     console.log("✅ DB conectada");
     await syncModels({ alter: true });
 
-    // Productos
     for (const p of products) {
-      await Product.upsert(p); // upsert para evitar duplicados al correr varias veces
+      await Product.upsert(p);
       console.log("Seed producto:", p.name);
     }
 
-    // FAQs (si existe modelo Faq)
     if (typeof Faq !== "undefined") {
       for (const f of faqs) {
         await Faq.upsert(f);

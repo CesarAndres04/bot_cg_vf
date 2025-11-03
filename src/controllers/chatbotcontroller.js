@@ -1,7 +1,11 @@
 // src/controllers/chatbotcontroller.js
 import request from "request";
 import { analyzeMessageWithOpenAI, parseItemsFromText } from "../services/openaiService.js";
-import { Product, Quote, Interaction, User } from "../models/index.js";
+import { Product, Quote, Interaction } from "../models/index.js";
+import { getSession, setSession, clearSession } from "../services/sessionService.js";
+import { createOrderFromQuote } from "../services/orderService.js";
+import { Op } from "sequelize";
+import { sequelize } from "../config/db.js";
 
 /**
  * Webhook POST (eventos entrantes de Messenger)
@@ -18,7 +22,6 @@ const postWebhook = async (req, res) => {
           const sender_psid = webhook_event.sender && webhook_event.sender.id;
           if (!sender_psid) continue;
 
-          // Message events
           if (webhook_event.message) {
             await handleMessage(sender_psid, webhook_event.message);
           } else if (webhook_event.postback) {
@@ -37,7 +40,7 @@ const postWebhook = async (req, res) => {
     console.error("❌ Error en postWebhook:", err);
     return res.sendStatus(500);
   }
-};
+}
 
 /**
  * Manejo principal de mensajes
@@ -48,15 +51,73 @@ async function handleMessage(sender_psid, received_message) {
     if (!text && received_message.quick_reply && received_message.quick_reply.payload) {
       text = received_message.quick_reply.payload;
     }
-
     if (!text) {
       return callSendAPI(sender_psid, { text: "No entendí tu mensaje. ¿Puedes escribirlo nuevamente?" });
     }
 
-    // 1) Analizar intención con OpenAI
+    text = text.trim();
+
+    // Comprobar sesión existente
+    const session = await getSession(sender_psid);
+
+    // Si estamos esperando datos del usuario para confirmar una cotización
+    if (session && session.state) {
+      // flujo secuencial: awaiting_name -> awaiting_phone -> awaiting_address
+      if (session.state === "awaiting_name") {
+        session.temp = session.temp || {};
+        session.temp.name = text;
+        session.state = "awaiting_phone";
+        await setSession(sender_psid, session);
+        await Interaction.create({ sender_psid, message: text, response: "Solicitado teléfono", intent: "collect_name" }).catch(() => {});
+        return callSendAPI(sender_psid, { text: "Perfecto, ahora indícanos tu número de celular." });
+      }
+
+      if (session.state === "awaiting_phone") {
+        session.temp = session.temp || {};
+        session.temp.phone = text;
+        session.state = "awaiting_address";
+        await setSession(sender_psid, session);
+        await Interaction.create({ sender_psid, message: text, response: "Solicitado dirección", intent: "collect_phone" }).catch(() => {});
+        return callSendAPI(sender_psid, { text: "Gracias. Finalmente, indícanos la dirección de entrega." });
+      }
+
+      if (session.state === "awaiting_address") {
+        session.temp = session.temp || {};
+        session.temp.address = text;
+        // Tenemos todos los datos: proceder a crear pedido desde la cotización
+        const quoteId = session.quoteId;
+        const userData = {
+          name: session.temp.name,
+          phone: session.temp.phone,
+          address: session.temp.address
+        };
+
+        await Interaction.create({ sender_psid, message: JSON.stringify(userData), response: `Creando pedido para cotización ${quoteId}`, intent: "creating_order" }).catch(() => {});
+
+        const result = await createOrderFromQuote(quoteId, userData);
+
+        if (!result.success) {
+          await Interaction.create({ sender_psid, message: JSON.stringify(userData), response: `Error al crear pedido: ${result.error}`, intent: "order_error" }).catch(() => {});
+          // limpiar sesión
+          await clearSession(sender_psid);
+          return callSendAPI(sender_psid, { text: `No se pudo crear el pedido: ${result.error}` });
+        }
+
+        // Pedido creado con éxito
+        const order = result.order;
+        const resp = `✅ Pedido creado (ID: ${order.id}). Total: S/ ${parseFloat(order.total).toFixed(2)}. Gracias por tu compra.`;
+        await Interaction.create({ sender_psid, message: JSON.stringify(userData), response: resp, intent: "order_created" }).catch(() => {});
+
+        // limpiar sesión
+        await clearSession(sender_psid);
+        return callSendAPI(sender_psid, { text: resp });
+      }
+    }
+
+    // Si no estamos en flujo de datos, procesar normalmente con OpenAI
     const { intent, answer } = await analyzeMessageWithOpenAI(text);
 
-    // 2) Registrar interacción (entrada)
+    // Registrar interacción entrada
     await Interaction.create({
       sender_psid,
       message: text,
@@ -64,22 +125,16 @@ async function handleMessage(sender_psid, received_message) {
       intent
     }).catch((e) => console.error("error saving interaction:", e));
 
-    // 3) Manejo por intención
+    // Manejo por intención
     if (intent === "pregunta_producto") {
-      // Buscar producto por nombre (simple LIKE)
-      const q = text.replace(/[^\w\s]/gi, "").split(" ").slice(-4).join(" "); // heurística corta
-      const product = await Product.findOne({
-        where: {
-          // Sequelize literal LIKE (case insensitive)
-        },
-      }).catch(() => null);
-
-      // Mejor: buscar por LIKE en varios campos (raw query ligera)
+      // Buscar producto por LIKE
+      const term = text.replace(/[^\w\s]/gi, "").trim().split(" ").slice(-4).join(" ");
       let productFound = null;
       try {
-        const term = text.split(/[?,.!]/)[0].trim();
         productFound = await Product.findOne({
-          where: sequelizeWhereLike("name", term)
+          where: {
+            name: { [Op.like]: `%${term}%` }
+          }
         });
       } catch (e) {
         productFound = null;
@@ -97,39 +152,25 @@ async function handleMessage(sender_psid, received_message) {
     }
 
     if (intent === "cotizar") {
-      // Extraer items con OpenAI
-      const items = await parseItemsFromText(text); // [{product,quantity},...]
+      const items = await parseItemsFromText(text);
       if (!items || items.length === 0) {
         const ask = "No logré identificar los productos con cantidades. ¿Puedes listar los productos como: 2x Cemento Portland, 3x Foco LED?";
         await Interaction.create({ sender_psid, message: text, response: ask, intent });
         return callSendAPI(sender_psid, { text: ask });
       }
 
-      // Asignar productos desde BD, calcular total y crear Quote
       const detailedItems = [];
       let total = 0;
       for (const it of items) {
-        // buscar por nombre con LIKE (simple)
-        const nameTerm = it.product.replace(/["']/g, "").trim();
+        const nameTerm = (it.product || "").replace(/["']/g, "").trim();
         const product = await Product.findOne({
-          where: sequelizeWhereLike("name", nameTerm)
+          where: { name: { [Op.like]: `%${nameTerm}%` } }
         });
         if (!product) {
-          // intentar búsqueda por palabra clave tomando primer token
-          const fallback = await Product.findOne({
-            where: sequelizeWhereLike("name", nameTerm.split(" ")[0])
-          });
-          if (fallback) {
-            const unit_price = parseFloat(fallback.price);
-            const quantity = Number(it.quantity) || 1;
-            total += unit_price * quantity;
-            detailedItems.push({ product_id: fallback.id, name: fallback.name, unit_price, quantity });
-            continue;
-          }
-          // producto no encontrado => devolver mensaje y pedir confirmación
+          // no encontrado -> aviso al usuario
           const msg = `No encontré el producto "${it.product}". Revisa el nombre o usa uno de nuestros nombres disponibles.`;
-          await callSendAPI(sender_psid, { text: msg });
           await Interaction.create({ sender_psid, message: text, response: msg, intent });
+          await callSendAPI(sender_psid, { text: msg });
           return;
         }
         const unit_price = parseFloat(product.price);
@@ -139,29 +180,29 @@ async function handleMessage(sender_psid, received_message) {
       }
 
       const quote = await Quote.create({ user_id: null, items: detailedItems, total });
-      const respSummary = `Cotización #${quote.id} creada. Total: S/ ${total.toFixed(2)}. Responde "CONFIRMAR ${quote.id}" si deseas convertirla en pedido.`;
+      const respSummary = `Cotización #${quote.id} creada. Total: S/ ${total.toFixed(2)}. Responde "CONFIRMAR ${quote.id}" para convertirla en pedido.`;
       await Interaction.create({ sender_psid, message: text, response: respSummary, intent });
+
+      // Guardar sesión simple informativa para ofrecer confirmación sin número
+      const newSession = { state: null, quoteId: quote.id };
+      await setSession(sender_psid, newSession);
+
       return callSendAPI(sender_psid, { text: respSummary });
     }
 
     if (intent === "pedir") {
-      // Si cliente manda "CONFIRMAR {quoteId}" o "quiero pedir..."
-      const confirmMatch = text.trim().toUpperCase().match(/CONFIRMAR\s+(\d+)/);
+      // Si cliente manda "CONFIRMAR {quoteId}" o solo "confirmar"
+      const upper = text.toUpperCase();
+      const confirmMatch = upper.match(/CONFIRMAR\s+(\d+)/);
       if (confirmMatch) {
         const quoteId = Number(confirmMatch[1]);
-        const quote = await Quote.findByPk(quoteId);
-        if (!quote) {
-          const notf = `No encontré la cotización ${quoteId}.`;
-          await Interaction.create({ sender_psid, message: text, response: notf, intent });
-          return callSendAPI(sender_psid, { text: notf });
-        }
-        // Respuesta: pedir datos de entrega (nombre, celular, direccion)
-        const askData = `Perfecto. Por favor indícanos: Nombre completo, número celular y dirección de entrega.`;
-        await Interaction.create({ sender_psid, message: text, response: askData, intent });
-        return callSendAPI(sender_psid, { text: askData });
+        // set session: start asking name
+        const newSession = { state: "awaiting_name", quoteId, temp: {} };
+        await setSession(sender_psid, newSession);
+        await Interaction.create({ sender_psid, message: text, response: `Iniciando confirmación para cotización ${quoteId}`, intent: "confirm_start" }).catch(() => {});
+        return callSendAPI(sender_psid, { text: "Perfecto. Para confirmar el pedido, por favor indícanos tu NOMBRE completo." });
       } else {
-        // Si el mensaje incluye datos para crear pedido, simplificamos: pedimos confirmación
-        const reply = "Para crear un pedido, primero genera una cotización o indica 'CONFIRMAR {id}'.";
+        const reply = "Para crear un pedido, responde con 'CONFIRMAR {id}' usando el id de la cotización que recibiste.";
         await Interaction.create({ sender_psid, message: text, response: reply, intent });
         return callSendAPI(sender_psid, { text: reply });
       }
@@ -192,24 +233,6 @@ async function handlePostback(sender_psid, postback) {
   const response = { text: `Postback recibido: ${payload}` };
   await Interaction.create({ sender_psid, message: JSON.stringify(postback), response: payload, intent: "postback" }).catch(() => {});
   callSendAPI(sender_psid, response);
-}
-
-/**
- * Helper: construir condición LIKE para Sequelize (portable)
- * Evita SQL injection usando replacements y Op.like en implementación real.
- * Aquí usamos raw for portability mínima; en producción usa Op.iLike / replacements.
- */
-import { Op, literal } from "sequelize";
-import { sequelize } from "../config/db.js";
-
-function sequelizeWhereLike(field, term) {
-  // Normalizar term
-  const t = term.replace(/[^a-zA-Z0-9\s]/g, "").trim();
-  return {
-    [field]: {
-      [Op.like]: `%${t}%`
-    }
-  };
 }
 
 /**

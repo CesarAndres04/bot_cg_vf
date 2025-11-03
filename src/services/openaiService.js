@@ -1,7 +1,17 @@
 // src/services/openaiService.js
 import OpenAI from "openai";
 
-const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
+let openai = null;
+
+function getOpenAIClient() {
+  if (!openai) {
+    if (!process.env.OPENAI_API_KEY) {
+      throw new Error("OPENAI_API_KEY no definido");
+    }
+    openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
+  }
+  return openai;
+}
 
 /**
  * Analiza mensaje y devuelve intención + respuesta breve
@@ -9,9 +19,7 @@ const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
  * @returns {Promise<{intent:string, answer:string}>}
  */
 export async function analyzeMessageWithOpenAI(message) {
-  if (!process.env.OPENAI_API_KEY) {
-    throw new Error("OPENAI_API_KEY no definido");
-  }
+  const client = getOpenAIClient();
 
   const systemPrompt = `Eres un asistente para una ferretería. Identifica la intención del usuario en una de estas claves:
 - pregunta_producto
@@ -26,7 +34,7 @@ Devuelve una respuesta en texto y la intención.`;
 Responde en formato JSON: {"intent": "...", "answer": "..."}.
 La respuesta debe ser corta y util para enviar al cliente.`;
 
-  const completion = await openai.chat.completions.create({
+  const completion = await client.chat.completions.create({
     model: "gpt-4o-mini",
     messages: [
       { role: "system", content: systemPrompt },
@@ -51,9 +59,7 @@ La respuesta debe ser corta y util para enviar al cliente.`;
  * Retorna un array de { product: string, quantity: number }
  */
 export async function parseItemsFromText(message) {
-  if (!process.env.OPENAI_API_KEY) {
-    throw new Error("OPENAI_API_KEY no definido");
-  }
+  const client = getOpenAIClient();
 
   const prompt = `Extrae de este texto una lista de productos y cantidades que el cliente solicita.
 Devuelve únicamente un JSON con un array de objetos: [{"product":"nombre producto","quantity":N}, ...].
@@ -62,7 +68,7 @@ Si no detectas cantidades explícitas intenta inferir, pero si no se puede devol
 Texto:
 """${message}"""`;
 
-  const completion = await openai.chat.completions.create({
+  const completion = await client.chat.completions.create({
     model: "gpt-4o-mini",
     messages: [{ role: "user", content: prompt }],
     max_tokens: 300
