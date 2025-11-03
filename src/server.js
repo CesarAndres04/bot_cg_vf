@@ -1,4 +1,13 @@
 import dotenv from "dotenv";
+
+// IMPORTANTE: Cargar dotenv ANTES de importar cualquier módulo que use process.env
+dotenv.config();
+
+// Debug: verificar que las variables se cargaron
+console.log("🔍 DB_PASS:", process.env.DB_PASS ? "***" : "NO DEFINIDO");
+console.log("🔍 DB_USER:", process.env.DB_USER || "NO DEFINIDO");
+console.log("🔍 DB_NAME:", process.env.DB_NAME || "NO DEFINIDO");
+
 import express from "express";
 import viewEngine from "./config/viewEngine.js";
 import initWebRoutes from "./routes/web.js";
@@ -9,7 +18,6 @@ import { testConnection } from "./config/db.js";
 import { syncModels } from "./models/index.js";
 import { initRedis } from "./services/sessionService.js";
 
-dotenv.config();
 const app = express();
 
 // Configurar motor de vistas

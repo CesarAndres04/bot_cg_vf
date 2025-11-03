@@ -114,8 +114,52 @@ async function handleMessage(sender_psid, received_message) {
       }
     }
 
-    // Si no estamos en flujo de datos, procesar normalmente con OpenAI
-    const { intent, answer } = await analyzeMessageWithOpenAI(text);
+    // DETECCIÓN PRIORITARIA: CONFIRMAR (antes de OpenAI)
+    const upper = text.toUpperCase();
+    const confirmMatch = upper.match(/CONFIRMAR\s+(\d+)/);
+    if (confirmMatch) {
+      const quoteId = Number(confirmMatch[1]);
+      console.log(`🔔 CONFIRMAR detectado para quoteId: ${quoteId}`);
+      
+      // Validar que la cotización existe
+      const quote = await Quote.findByPk(quoteId);
+      if (!quote) {
+        const errMsg = `No encontré la cotización N°${quoteId}. Verifica el número.`;
+        await Interaction.create({ sender_psid, message: text, response: errMsg, intent: "error" }).catch(() => {});
+        return callSendAPI(sender_psid, { text: errMsg });
+      }
+
+      // Iniciar flujo de captura de datos
+      const newSession = { state: "awaiting_name", quoteId, temp: {} };
+      await setSession(sender_psid, newSession);
+      const msg = "Perfecto. Para confirmar el pedido, por favor indícanos tu NOMBRE completo.";
+      await Interaction.create({ sender_psid, message: text, response: msg, intent: "confirm_start" }).catch(() => {});
+      return callSendAPI(sender_psid, { text: msg });
+    }
+
+    // Si no estamos en flujo de datos ni es CONFIRMAR, procesar normalmente con OpenAI
+    let intent = "otro";
+    let answer = "";
+    
+    try {
+      const result = await analyzeMessageWithOpenAI(text);
+      intent = result.intent;
+      answer = result.answer;
+    } catch (error) {
+      console.log("⚠️ OpenAI no disponible, usando detección simple");
+      // Fallback: detección simple sin OpenAI
+      const textLower = text.toLowerCase();
+      if (textLower.includes("cotiza") || textLower.includes("cotizar") || textLower.includes("precio")) {
+        intent = "cotizar";
+        answer = "Te ayudaré con la cotización";
+      } else if (textLower.includes("hola") || textLower.includes("buenos") || textLower.includes("buenas")) {
+        intent = "saludo";
+        answer = "¡Hola! ¿En qué puedo ayudarte?";
+      } else {
+        intent = "otro";
+        answer = "Entendido. ¿En qué más puedo ayudarte?";
+      }
+    }
 
     // Registrar interacción entrada
     await Interaction.create({
@@ -152,7 +196,39 @@ async function handleMessage(sender_psid, received_message) {
     }
 
     if (intent === "cotizar") {
-      const items = await parseItemsFromText(text);
+      let items = [];
+      
+      try {
+        items = await parseItemsFromText(text);
+      } catch (error) {
+        console.log("⚠️ OpenAI no disponible para parsear items, usando regex simple");
+        // Fallback: parseo simple con regex mejorado
+        // Busca patrones como "10 Fierro Corrugado", "5 Foco LED 9W", "2x Cemento"
+        // Soporta: "10 Fierro Corrugado y 5 Foco LED"
+        const patterns = [
+          /(\d+)\s*x?\s+([A-Za-zÁ-ú0-9\s"\/]+?)(?:\s+y\s+|\s*,\s*|\s*$)/gi,
+          /(\d+)\s+([A-Za-zÁ-ú0-9\s"\/]+?)(?=\s+y\s+\d+|\s*,\s*\d+|\s*$)/gi
+        ];
+        
+        for (const regex of patterns) {
+          let match;
+          while ((match = regex.exec(text)) !== null) {
+            const qty = parseInt(match[1]);
+            const prod = match[2].trim();
+            // Evitar duplicados y productos vacíos o muy cortos
+            if (prod.length > 2 && !items.some(item => item.product === prod)) {
+              items.push({
+                quantity: qty,
+                product: prod
+              });
+            }
+          }
+          if (items.length > 0) break; // Si ya encontramos items, no probar otros patrones
+        }
+        
+        console.log("📋 Items parseados con regex:", items);
+      }
+      
       if (!items || items.length === 0) {
         const ask = "No logré identificar los productos con cantidades. ¿Puedes listar los productos como: 2x Cemento Portland, 3x Foco LED?";
         await Interaction.create({ sender_psid, message: text, response: ask, intent });
@@ -162,17 +238,28 @@ async function handleMessage(sender_psid, received_message) {
       const detailedItems = [];
       let total = 0;
       for (const it of items) {
-        const nameTerm = (it.product || "").replace(/["']/g, "").trim();
+        // Normalizar nombre: quitar comillas, caracteres especiales innecesarios
+        const nameTerm = (it.product || "")
+          .replace(/["']/g, "")
+          .replace(/\s+/g, " ")
+          .trim();
+        
+        console.log(`🔍 Buscando producto: "${nameTerm}"`);
+        
         const product = await Product.findOne({
           where: { name: { [Op.like]: `%${nameTerm}%` } }
         });
+        
         if (!product) {
           // no encontrado -> aviso al usuario
+          console.log(`❌ Producto no encontrado: "${nameTerm}"`);
           const msg = `No encontré el producto "${it.product}". Revisa el nombre o usa uno de nuestros nombres disponibles.`;
           await Interaction.create({ sender_psid, message: text, response: msg, intent });
           await callSendAPI(sender_psid, { text: msg });
           return;
         }
+        
+        console.log(`✅ Producto encontrado: ${product.name} - $${product.price}`);
         const unit_price = parseFloat(product.price);
         const quantity = Number(it.quantity) || 1;
         total += unit_price * quantity;
@@ -190,23 +277,7 @@ async function handleMessage(sender_psid, received_message) {
       return callSendAPI(sender_psid, { text: respSummary });
     }
 
-    if (intent === "pedir") {
-      // Si cliente manda "CONFIRMAR {quoteId}" o solo "confirmar"
-      const upper = text.toUpperCase();
-      const confirmMatch = upper.match(/CONFIRMAR\s+(\d+)/);
-      if (confirmMatch) {
-        const quoteId = Number(confirmMatch[1]);
-        // set session: start asking name
-        const newSession = { state: "awaiting_name", quoteId, temp: {} };
-        await setSession(sender_psid, newSession);
-        await Interaction.create({ sender_psid, message: text, response: `Iniciando confirmación para cotización ${quoteId}`, intent: "confirm_start" }).catch(() => {});
-        return callSendAPI(sender_psid, { text: "Perfecto. Para confirmar el pedido, por favor indícanos tu NOMBRE completo." });
-      } else {
-        const reply = "Para crear un pedido, responde con 'CONFIRMAR {id}' usando el id de la cotización que recibiste.";
-        await Interaction.create({ sender_psid, message: text, response: reply, intent });
-        return callSendAPI(sender_psid, { text: reply });
-      }
-    }
+    // Nota: La detección de CONFIRMAR ahora se hace ANTES de llamar a OpenAI (arriba)
 
     if (intent === "horario") {
       const horario = "Nuestro horario de atención es de lunes a sábado, de 8:00 a.m. a 6:00 p.m.";

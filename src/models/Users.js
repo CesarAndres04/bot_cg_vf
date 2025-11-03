@@ -1,7 +1,7 @@
-// src/models/Product.js
+// src/models/Users.js
 export default (sequelize, DataTypes) => {
-  const Product = sequelize.define(
-    "products",
+  const User = sequelize.define(
+    "users",
     {
       id: {
         type: DataTypes.INTEGER.UNSIGNED,
@@ -10,23 +10,16 @@ export default (sequelize, DataTypes) => {
       },
       name: {
         type: DataTypes.STRING(200),
-        allowNull: false
-      },
-      description: {
-        type: DataTypes.TEXT,
         allowNull: true
       },
-      price: {
-        type: DataTypes.DECIMAL(10, 2),
-        allowNull: false
+      phone: {
+        type: DataTypes.STRING(20),
+        allowNull: true,
+        unique: true
       },
-      sku: {
+      email: {
         type: DataTypes.STRING(100),
         allowNull: true
-      },
-      stock: {
-        type: DataTypes.INTEGER,
-        defaultValue: 0
       },
       created_at: {
         type: DataTypes.DATE,
@@ -34,8 +27,9 @@ export default (sequelize, DataTypes) => {
       }
     },
     {
-      timestamps: false
+      timestamps: false,
+      tableName: "users"
     }
   );
-  return Product;
+  return User;
 };

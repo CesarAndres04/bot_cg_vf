@@ -75,15 +75,29 @@ Texto:
   });
 
   const text = completion.choices?.[0]?.message?.content || "";
+  console.log("🤖 OpenAI response for parsing items:", text);
 
   try {
     const parsed = JSON.parse(text);
-    if (Array.isArray(parsed)) return parsed.map((p) => ({ product: p.product, quantity: Number(p.quantity) || 1 }));
-    // Si el modelo devolvió {items: [...]}
-    if (parsed.items && Array.isArray(parsed.items)) return parsed.items.map((p) => ({ product: p.product, quantity: Number(p.quantity) || 1 }));
-    return [];
+    let items = [];
+    
+    if (Array.isArray(parsed)) {
+      items = parsed.map((p) => ({ product: p.product, quantity: Number(p.quantity) || 1 }));
+    } else if (parsed.items && Array.isArray(parsed.items)) {
+      items = parsed.items.map((p) => ({ product: p.product, quantity: Number(p.quantity) || 1 }));
+    }
+    
+    console.log("📦 Items extracted by OpenAI:", items);
+    
+    if (items.length === 0) {
+      console.log("⚠️ OpenAI returned empty array, will throw to use regex fallback");
+      throw new Error("Empty items from OpenAI");
+    }
+    
+    return items;
   } catch (err) {
-    // fallback: no se pudo parsear
-    return [];
+    console.log("❌ Error parsing OpenAI response:", err.message);
+    // fallback: no se pudo parsear - throw para que el controlador use regex
+    throw new Error("Failed to parse items with OpenAI");
   }
 }
