@@ -1,43 +1,35 @@
-// Controller mejorado para webhook de Messenger
+// src/controllers/chatbotcontroller.js
 import request from "request";
+import { analyzeMessageWithOpenAI, parseItemsFromText } from "../services/openaiService.js";
+import { Product, Quote, Interaction, User } from "../models/index.js";
 
-const postWebhook = (req, res) => {
+/**
+ * Webhook POST (eventos entrantes de Messenger)
+ */
+const postWebhook = async (req, res) => {
   try {
     const body = req.body;
 
-    // Verificar que es un evento de página
     if (body.object === "page") {
-      // entry puede contener varios elementos
-      body.entry.forEach(function (entry) {
-        if (!entry.messaging || !Array.isArray(entry.messaging)) return;
-
-        entry.messaging.forEach(function (webhook_event) {
+      for (const entry of body.entry || []) {
+        if (!entry.messaging) continue;
+        for (const webhook_event of entry.messaging) {
           console.log("➡️ Webhook event:", JSON.stringify(webhook_event, null, 2));
-
-          // Get the sender PSID
           const sender_psid = webhook_event.sender && webhook_event.sender.id;
-          if (!sender_psid) {
-            console.warn("⚠️ Evento sin sender PSID:", webhook_event);
-            return;
-          }
-          console.log("Sender PSID:", sender_psid);
+          if (!sender_psid) continue;
 
-          // Check if the event is a message or postback and
-          // pass the event to the appropriate handler function
+          // Message events
           if (webhook_event.message) {
-            handleMessage(sender_psid, webhook_event.message);
+            await handleMessage(sender_psid, webhook_event.message);
           } else if (webhook_event.postback) {
-            handlePostback(sender_psid, webhook_event.postback);
+            await handlePostback(sender_psid, webhook_event.postback);
           } else {
             console.log("Evento no manejado:", Object.keys(webhook_event));
           }
-        });
-      });
-
-      // Responde 200 OK a Meta
+        }
+      }
       return res.status(200).send("EVENT_RECEIVED");
     } else {
-      // Si no es un evento de página, responde 404
       console.log("❌ Evento no reconocido:", body.object);
       return res.sendStatus(404);
     }
@@ -47,50 +39,188 @@ const postWebhook = (req, res) => {
   }
 };
 
-// Maneja mensajes recibidos
-function handleMessage(sender_psid, received_message) {
-  let response;
-
+/**
+ * Manejo principal de mensajes
+ */
+async function handleMessage(sender_psid, received_message) {
   try {
-    // Check if the message contains text
-    if (received_message.text) {
-      // Aquí iría la llamada al NLU / OpenAI para procesar la intención.
-      // Por ahora, respuesta básica para pruebas:
-      response = {
-        text: `Recibí tu mensaje: "${received_message.text}". En breve te respondo con más detalle.`
-      };
-    } else if (received_message.attachments) {
-      // Manejo simple de attachments
-      response = { text: "Gracias por el archivo. Actualmente no procesamos multimedia en esta demo." };
-    } else {
-      response = { text: "No entendí tu mensaje. ¿Puedes reformularlo?" };
+    let text = received_message.text || "";
+    if (!text && received_message.quick_reply && received_message.quick_reply.payload) {
+      text = received_message.quick_reply.payload;
     }
 
-    // Sends the response message
-    callSendAPI(sender_psid, response);
+    if (!text) {
+      return callSendAPI(sender_psid, { text: "No entendí tu mensaje. ¿Puedes escribirlo nuevamente?" });
+    }
+
+    // 1) Analizar intención con OpenAI
+    const { intent, answer } = await analyzeMessageWithOpenAI(text);
+
+    // 2) Registrar interacción (entrada)
+    await Interaction.create({
+      sender_psid,
+      message: text,
+      response: null,
+      intent
+    }).catch((e) => console.error("error saving interaction:", e));
+
+    // 3) Manejo por intención
+    if (intent === "pregunta_producto") {
+      // Buscar producto por nombre (simple LIKE)
+      const q = text.replace(/[^\w\s]/gi, "").split(" ").slice(-4).join(" "); // heurística corta
+      const product = await Product.findOne({
+        where: {
+          // Sequelize literal LIKE (case insensitive)
+        },
+      }).catch(() => null);
+
+      // Mejor: buscar por LIKE en varios campos (raw query ligera)
+      let productFound = null;
+      try {
+        const term = text.split(/[?,.!]/)[0].trim();
+        productFound = await Product.findOne({
+          where: sequelizeWhereLike("name", term)
+        });
+      } catch (e) {
+        productFound = null;
+      }
+
+      if (productFound) {
+        const respText = `Sí, tenemos ${productFound.name} a S/ ${productFound.price} (stock: ${productFound.stock})`;
+        await Interaction.create({ sender_psid, message: text, response: respText, intent });
+        return callSendAPI(sender_psid, { text: respText });
+      } else {
+        const fallback = answer || "No he encontrado ese producto. ¿Puedes indicar el nombre exacto o pedir una cotización?";
+        await Interaction.create({ sender_psid, message: text, response: fallback, intent });
+        return callSendAPI(sender_psid, { text: fallback });
+      }
+    }
+
+    if (intent === "cotizar") {
+      // Extraer items con OpenAI
+      const items = await parseItemsFromText(text); // [{product,quantity},...]
+      if (!items || items.length === 0) {
+        const ask = "No logré identificar los productos con cantidades. ¿Puedes listar los productos como: 2x Cemento Portland, 3x Foco LED?";
+        await Interaction.create({ sender_psid, message: text, response: ask, intent });
+        return callSendAPI(sender_psid, { text: ask });
+      }
+
+      // Asignar productos desde BD, calcular total y crear Quote
+      const detailedItems = [];
+      let total = 0;
+      for (const it of items) {
+        // buscar por nombre con LIKE (simple)
+        const nameTerm = it.product.replace(/["']/g, "").trim();
+        const product = await Product.findOne({
+          where: sequelizeWhereLike("name", nameTerm)
+        });
+        if (!product) {
+          // intentar búsqueda por palabra clave tomando primer token
+          const fallback = await Product.findOne({
+            where: sequelizeWhereLike("name", nameTerm.split(" ")[0])
+          });
+          if (fallback) {
+            const unit_price = parseFloat(fallback.price);
+            const quantity = Number(it.quantity) || 1;
+            total += unit_price * quantity;
+            detailedItems.push({ product_id: fallback.id, name: fallback.name, unit_price, quantity });
+            continue;
+          }
+          // producto no encontrado => devolver mensaje y pedir confirmación
+          const msg = `No encontré el producto "${it.product}". Revisa el nombre o usa uno de nuestros nombres disponibles.`;
+          await callSendAPI(sender_psid, { text: msg });
+          await Interaction.create({ sender_psid, message: text, response: msg, intent });
+          return;
+        }
+        const unit_price = parseFloat(product.price);
+        const quantity = Number(it.quantity) || 1;
+        total += unit_price * quantity;
+        detailedItems.push({ product_id: product.id, name: product.name, unit_price, quantity });
+      }
+
+      const quote = await Quote.create({ user_id: null, items: detailedItems, total });
+      const respSummary = `Cotización #${quote.id} creada. Total: S/ ${total.toFixed(2)}. Responde "CONFIRMAR ${quote.id}" si deseas convertirla en pedido.`;
+      await Interaction.create({ sender_psid, message: text, response: respSummary, intent });
+      return callSendAPI(sender_psid, { text: respSummary });
+    }
+
+    if (intent === "pedir") {
+      // Si cliente manda "CONFIRMAR {quoteId}" o "quiero pedir..."
+      const confirmMatch = text.trim().toUpperCase().match(/CONFIRMAR\s+(\d+)/);
+      if (confirmMatch) {
+        const quoteId = Number(confirmMatch[1]);
+        const quote = await Quote.findByPk(quoteId);
+        if (!quote) {
+          const notf = `No encontré la cotización ${quoteId}.`;
+          await Interaction.create({ sender_psid, message: text, response: notf, intent });
+          return callSendAPI(sender_psid, { text: notf });
+        }
+        // Respuesta: pedir datos de entrega (nombre, celular, direccion)
+        const askData = `Perfecto. Por favor indícanos: Nombre completo, número celular y dirección de entrega.`;
+        await Interaction.create({ sender_psid, message: text, response: askData, intent });
+        return callSendAPI(sender_psid, { text: askData });
+      } else {
+        // Si el mensaje incluye datos para crear pedido, simplificamos: pedimos confirmación
+        const reply = "Para crear un pedido, primero genera una cotización o indica 'CONFIRMAR {id}'.";
+        await Interaction.create({ sender_psid, message: text, response: reply, intent });
+        return callSendAPI(sender_psid, { text: reply });
+      }
+    }
+
+    if (intent === "horario") {
+      const horario = "Nuestro horario de atención es de lunes a sábado, de 8:00 a.m. a 6:00 p.m.";
+      await Interaction.create({ sender_psid, message: text, response: horario, intent });
+      return callSendAPI(sender_psid, { text: horario });
+    }
+
+    // fallback general
+    const fallbackMsg = answer || "Disculpa, no entendí. ¿Cómo puedo ayudarte?";
+    await Interaction.create({ sender_psid, message: text, response: fallbackMsg, intent });
+    return callSendAPI(sender_psid, { text: fallbackMsg });
   } catch (err) {
     console.error("❌ Error en handleMessage:", err);
-    callSendAPI(sender_psid, { text: "Ocurrió un error procesando tu mensaje. Intenta nuevamente más tarde." });
+    return callSendAPI(sender_psid, { text: "Ocurrió un error procesando tu mensaje. Intenta nuevamente más tarde." });
   }
 }
 
-// Maneja postbacks (botones)
-function handlePostback(sender_psid, postback) {
+/**
+ * Manejo simple de postbacks
+ */
+async function handlePostback(sender_psid, postback) {
   console.log("⤴️ Postback received:", postback);
-  // Ejemplo simple:
   const payload = postback.payload;
-  let response = { text: `Postback recibido: ${payload}` };
+  const response = { text: `Postback recibido: ${payload}` };
+  await Interaction.create({ sender_psid, message: JSON.stringify(postback), response: payload, intent: "postback" }).catch(() => {});
   callSendAPI(sender_psid, response);
 }
 
-// Enviar mensaje a la API de Messenger
+/**
+ * Helper: construir condición LIKE para Sequelize (portable)
+ * Evita SQL injection usando replacements y Op.like en implementación real.
+ * Aquí usamos raw for portability mínima; en producción usa Op.iLike / replacements.
+ */
+import { Op, literal } from "sequelize";
+import { sequelize } from "../config/db.js";
+
+function sequelizeWhereLike(field, term) {
+  // Normalizar term
+  const t = term.replace(/[^a-zA-Z0-9\s]/g, "").trim();
+  return {
+    [field]: {
+      [Op.like]: `%${t}%`
+    }
+  };
+}
+
+/**
+ * Enviar mensaje hacia Messenger (callSendAPI)
+ */
 function callSendAPI(sender_psid, response) {
   if (!response) {
     console.warn("⚠️ callSendAPI llamado con response vacío");
     return;
   }
 
-  // Construct the message body
   const request_body = {
     recipient: { id: sender_psid },
     message: response
@@ -100,7 +230,6 @@ function callSendAPI(sender_psid, response) {
   console.log("Request body:", JSON.stringify(request_body, null, 2));
   console.log("Usando token:", process.env.FACEBOOK_PAGE_ACCESS_TOKEN ? "[OK]" : "[NO DEFINIDO]");
 
-  // Send the HTTP request to the Messenger Platform
   request(
     {
       uri: "https://graph.facebook.com/v24.0/me/messages",
@@ -111,42 +240,32 @@ function callSendAPI(sender_psid, response) {
     (err, res, body) => {
       if (!err) {
         console.log("✅ message sent!");
-        console.log("⬅️ Facebook response status:", res && res.statusCode);
-        console.log("⬅️ Facebook response body:", JSON.stringify(body, null, 2));
       } else {
         console.error("❌ Unable to send message:", err);
-        if (res) {
-          console.error("⬅️ Facebook response status:", res.statusCode);
-          console.error("⬅️ Facebook response body:", JSON.stringify(body, null, 2));
-        }
       }
     }
   );
 }
 
+/**
+ * Webhook GET (verificación)
+ */
 const getWebhook = (req, res) => {
-  // Token de verificación configurado en .env (VERIFY_TOKEN)
   const VERIFY_TOKEN = process.env.VERIFY_TOKEN;
-
-  // Parse the query params
   const mode = req.query["hub.mode"];
   const token = req.query["hub.verify_token"];
   const challenge = req.query["hub.challenge"];
 
-  // Comprueba que exista token de verificación en entorno
   if (!VERIFY_TOKEN) {
-    console.error("❌ VERIFY_TOKEN no está definido en las variables de entorno.");
-    return res.status(500).send("VERIFY_TOKEN no configurado en el servidor.");
+    console.error("❌ VERIFY_TOKEN no está definido en variables de entorno.");
+    return res.status(500).send("VERIFY_TOKEN no configurado");
   }
 
-  // Checks if a token and mode is in the query string of the request
   if (mode && token) {
-    // Checks the mode and token sent is correct
     if (mode === "subscribe" && token === VERIFY_TOKEN) {
       console.log("WEBHOOK_VERIFIED");
       return res.status(200).send(challenge);
     } else {
-      // Responds with '403 Forbidden' if verify tokens do not match
       return res.sendStatus(403);
     }
   } else {
@@ -154,5 +273,4 @@ const getWebhook = (req, res) => {
   }
 };
 
-// ✅ exportación en formato ES Modules
 export default { postWebhook, getWebhook };

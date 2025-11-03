@@ -18,11 +18,16 @@
   "author": "Cesar Garcia",
   "license": "ISC",
   "dependencies": {
+    "@pinecone-database/pinecone": "^6.1.2",
     "body-parser": "^2.2.0",
     "dotenv": "^17.2.3",
     "ejs": "^3.1.10",
     "express": "^5.1.0",
+    "install": "^0.13.0",
     "mysql2": "^3.15.3",
+    "npm": "^11.6.2",
+    "openai": "^6.7.0",
+    "redis": "^5.9.0",
     "request": "^2.88.2",
     "sequelize": "^6.37.7"
   },
