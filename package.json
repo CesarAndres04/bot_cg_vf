@@ -22,7 +22,9 @@
     "dotenv": "^17.2.3",
     "ejs": "^3.1.10",
     "express": "^5.1.0",
-    "request": "^2.88.2"
+    "mysql2": "^3.15.3",
+    "request": "^2.88.2",
+    "sequelize": "^6.37.7"
   },
   "devDependencies": {
     "nodemon": "^3.1.10"
